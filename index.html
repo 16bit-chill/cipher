@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CIPHER — the world is code</title>
+<meta name="description" content="緑のコードでできた都市を進むインタラクティブアート。クリックで世界の正体が見える。" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; background: #000; }
+  body { font-family: 'Courier New', monospace; user-select: none; -webkit-user-select: none; }
+
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    touch-action: none;
+  }
+
+  .ui {
+    position: fixed;
+    top: 24px;
+    left: 24px;
+    z-index: 3;
+    color: #b8ffc8;
+    pointer-events: none;
+  }
+  .ui h1 {
+    font-size: 22px;
+    letter-spacing: 0.45em;
+    font-weight: normal;
+    text-shadow: 0 0 18px rgba(60, 255, 120, 0.8);
+  }
+  .ui p {
+    font-size: 11px;
+    color: #3f7a4f;
+    margin-top: 8px;
+    letter-spacing: 0.18em;
+  }
+
+  .controls {
+    position: fixed;
+    bottom: 24px;
+    left: 24px;
+    display: flex;
+    gap: 10px;
+    z-index: 3;
+  }
+  .controls button {
+    font-family: inherit;
+    font-size: 11px;
+    letter-spacing: 0.15em;
+    color: #9fe8af;
+    background: rgba(4, 14, 6, 0.55);
+    border: 1px solid rgba(80, 255, 140, 0.22);
+    padding: 9px 18px;
+    cursor: pointer;
+    backdrop-filter: blur(4px);
+  }
+  .controls button:hover { border-color: rgba(120, 255, 170, 0.7); color: #fff; }
+  .controls button.on { border-color: #4dff8a; color: #c8ffd8; box-shadow: 0 0 14px rgba(60, 255, 120, 0.35); }
+
+  .credit {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    font-size: 10px;
+    color: #2c5237;
+    letter-spacing: 0.12em;
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .nogl {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    color: #88aa88;
+    font-size: 13px;
+    letter-spacing: 0.1em;
+    z-index: 4;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="stage"></canvas>
+<div id="fade" style="position: fixed; inset: 0; background: #000; z-index: 5; pointer-events: none; opacity: 1; transition: opacity 3s ease;"></div>
+
+<div class="ui">
+  <h1>C I P H E R</h1>
+  <p>MOVE TO LOOK / CLICK TO DECODE / HEADPHONES RECOMMENDED</p>
+</div>
+
+<div class="controls">
+  <button id="sndBtn">SOUND OFF</button>
+  <button id="palBtn">MATRIX</button>
+  <button id="spdBtn">SPEED ×1</button>
+</div>
+
+<div class="credit">made with Claude Fable 5</div>
+<div class="nogl" id="nogl">WEBGL NOT AVAILABLE</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('stage');
+  const gl = canvas.getContext('webgl', { antialias: false, alpha: false, preserveDrawingBuffer: true });
+  if (!gl) { document.getElementById('nogl').style.display = 'flex'; return; }
+
+  let renderScale = 0.36;
+
+  const VERT = `
+attribute vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+`;
+
+  // ---- pass 1: raymarched city, output luminance scene ----
+  const SCENE_FS = `
+precision highp float;
+uniform vec2 uRes;
+uniform float uZ;
+uniform float uClock;
+uniform vec2 uLook;
+
+float h1(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+
+float sdBox(vec3 p, vec3 b) {
+  vec3 q = abs(p) - b;
+  return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+float pathX(float z) {
+  return sin(z * 0.05) * 7.0 + sin(z * 0.021) * 5.0;
+}
+
+float bH(float cell, float side) {
+  return 5.0 + 11.0 * h1(cell * 3.7 + side * 17.3);
+}
+
+// 0 = tight corridor, 1 = open plaza
+float openness(float z) {
+  return smoothstep(0.4, 0.92, sin(z * 0.019) * 0.5 + 0.5);
+}
+// 0 = open sky, 1 = enclosed tunnel
+float enclosure(float z) {
+  return smoothstep(0.5, 0.9, sin(z * 0.034 + 2.1) * 0.5 + 0.5);
+}
+
+float map(vec3 p) {
+  float px = pathX(p.z);
+  float x = p.x - px;
+  float d = p.y + 2.0;
+
+  float op = openness(p.z);
+  float en = enclosure(p.z);
+  float lateral = mix(9.5 + op * 6.5, 5.2, en);
+
+  float cz = floor(p.z / 12.0);
+  float rz = p.z - (cz + 0.5) * 12.0;
+
+  float hShrink = 1.0 - 0.62 * en;
+
+  float hL = bH(cz, 1.0) * hShrink;
+  float wL = 2.8 + 2.2 * h1(cz * 5.1 + 3.0);
+  float dL = sdBox(vec3(x + lateral, p.y - (hL - 2.0), rz), vec3(wL, hL, 4.4));
+
+  float hR = bH(cz, 2.0) * hShrink;
+  float wR = 2.8 + 2.2 * h1(cz * 5.1 + 9.0);
+  float dR = sdBox(vec3(x - lateral, p.y - (hR - 2.0), rz), vec3(wR, hR, 4.4));
+
+  d = min(d, min(dL, dR));
+
+  // descending ceiling forms tunnels in enclosed zones
+  float ceilY = mix(40.0, 8.0, en);
+  d = min(d, ceilY - p.y);
+
+  // overhead bridges cross the road in open plaza zones
+  float bz = floor((p.z + 20.0) / 36.0);
+  float brz = p.z + 20.0 - (bz + 0.5) * 36.0;
+  float bridge = sdBox(vec3(x, p.y - 5.5, brz), vec3(lateral + 1.5, 0.45, 1.1));
+  bridge += (1.0 - op) * 8.0;
+  d = min(d, bridge);
+
+  // distant gate pillars
+  float az = floor((p.z + 36.0) / 72.0);
+  float arz = p.z + 36.0 - (az + 0.5) * 72.0;
+  float arch = sdBox(vec3(abs(x) - 8.5, p.y - 4.0, arz), vec3(0.6, 6.0, 0.6));
+  d = min(d, arch);
+
+  return d * 0.7;
+}
+
+vec3 normalAt(vec3 p) {
+  vec2 e = vec2(0.04, -0.04);
+  return normalize(
+    e.xyy * map(p + e.xyy) + e.yyx * map(p + e.yyx) +
+    e.yxy * map(p + e.yxy) + e.xxx * map(p + e.xxx));
+}
+
+mat2 rot(float a) {
+  float c = cos(a), s = sin(a);
+  return mat2(c, -s, s, c);
+}
+
+void main() {
+  vec2 uv = (2.0 * gl_FragCoord.xy - uRes) / uRes.y;
+
+  float cz = uZ;
+  vec3 ro = vec3(pathX(cz), 1.6, cz);
+  float dx = pathX(cz + 1.0) - pathX(cz);
+  vec3 fw = normalize(vec3(dx, 0.0, 1.0));
+  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fw));
+  vec3 up = cross(fw, right);
+
+  vec3 rdc = normalize(vec3(uv, 1.4));
+  rdc.yz = rot(uLook.y) * rdc.yz;
+  rdc.xz = rot(uLook.x) * rdc.xz;
+  float bank = -dx * 0.1;
+  rdc.xy = rot(bank) * rdc.xy;
+  vec3 rd = normalize(rdc.x * right + rdc.y * up + rdc.z * fw);
+
+  float t = 0.0;
+  float hit = -1.0;
+  for (int i = 0; i < 50; i++) {
+    vec3 p = ro + rd * t;
+    float d = map(p);
+    if (d < 0.016 * (1.0 + t)) { hit = t; break; }
+    t += max(d, 0.06);
+    if (t > 70.0) break;
+  }
+
+  float lum = 0.0;
+  if (hit > 0.0) {
+    vec3 p = ro + rd * hit;
+    vec3 n = normalAt(p);
+    vec3 L = normalize(ro - p);
+    float diff = max(dot(n, L), 0.0);
+    float atten = 6.0 / (4.0 + hit * hit * 0.035);
+    lum = diff * atten * 0.72;
+
+    if (p.y < -1.9) {
+      float gx = abs(fract((p.x - pathX(p.z)) * 0.22 + 0.5) - 0.5);
+      float gz = abs(fract(p.z * 0.22 + 0.5) - 0.5);
+      float grid = smoothstep(0.06, 0.012, min(gx, gz));
+      lum += grid * 1.1 * exp(-hit * 0.03);
+    } else if (abs(n.y) < 0.5) {
+      float wy = fract(p.y * 0.5);
+      float wz = fract(p.z * 0.45 + p.x * 0.07);
+      float winId = floor(p.y * 0.5) * 7.0 + floor(p.z * 0.45 + p.x * 0.07) * 13.0;
+      float on = step(0.48, h1(winId + floor(uClock * 0.1) * 0.0));
+      float win = step(0.25, wy) * step(wy, 0.7) * step(0.3, wz) * step(wz, 0.75);
+      lum += win * on * 2.15 * exp(-hit * 0.025);
+      float fl = step(0.985, h1(winId + floor(uClock * 1.5)));
+      lum += win * fl * 2.0 * exp(-hit * 0.028);
+    } else if (n.y < -0.3) {
+      // ceiling: glowing conduit strips read as a tunnel overhead
+      float cx = p.x - pathX(p.z);
+      float cl = abs(fract(cx * 0.16 + 0.5) - 0.5);
+      float strip = smoothstep(0.07, 0.015, cl);
+      float pulse = 0.6 + 0.4 * sin(p.z * 0.6 - uClock * 3.0);
+      lum += (strip * pulse * 0.9 + 0.14) * exp(-hit * 0.03);
+    } else {
+      lum += 0.12 * exp(-hit * 0.04);
+    }
+    lum *= exp(-hit * 0.022);
+  } else {
+    vec3 pe = rd;
+    lum = 0.03 * smoothstep(0.0, 0.6, pe.y);
+    float st = h1(floor(pe.x * 60.0) + floor(pe.y * 60.0) * 71.0);
+    lum += step(0.992, st) * 0.5 * smoothstep(0.1, 0.5, pe.y);
+  }
+
+  float depth = (hit > 0.0) ? hit / 90.0 : 1.0;
+  gl_FragColor = vec4(vec3(lum), depth);
+}
+`;
+
+  // ---- pass 2: glyph grid + digital rain ----
+  const GLYPH_FS = `
+precision highp float;
+uniform sampler2D uScene;
+uniform sampler2D uGlyphs;
+uniform vec2 uRes;
+uniform float uClock;
+uniform float uFlash;
+uniform float uPal;
+
+float h1(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+float h2(vec2 v) { return fract(sin(dot(v, vec2(12.9898, 78.233))) * 43758.5453); }
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uRes;
+
+  vec3 dark, mid, bright;
+  if (uPal < 0.5) {
+    dark = vec3(0.0, 0.07, 0.03); mid = vec3(0.1, 0.85, 0.34); bright = vec3(0.78, 1.0, 0.86);
+  } else if (uPal < 1.5) {
+    dark = vec3(0.08, 0.035, 0.0); mid = vec3(1.0, 0.6, 0.12); bright = vec3(1.0, 0.93, 0.72);
+  } else {
+    dark = vec3(0.0, 0.05, 0.1); mid = vec3(0.16, 0.7, 1.0); bright = vec3(0.84, 0.97, 1.0);
+  }
+
+  // ---- CLEAN CG city (default): smooth colorized scene + soft glow ----
+  float plum = texture2D(uScene, uv).r;
+  vec2 gpx = 2.0 / uRes;
+  float glow = plum;
+  glow += texture2D(uScene, uv + vec2(gpx.x, 0.0)).r;
+  glow += texture2D(uScene, uv - vec2(gpx.x, 0.0)).r;
+  glow += texture2D(uScene, uv + vec2(0.0, gpx.y)).r;
+  glow += texture2D(uScene, uv - vec2(0.0, gpx.y)).r;
+  glow *= 0.2;
+  float lit = max(plum, glow);
+  vec3 clean = mix(dark, mid, clamp(lit * 1.5, 0.0, 1.0));
+  clean = mix(clean, bright, smoothstep(0.62, 1.2, lit));
+  clean += mid * lit * lit * 0.4;
+
+  // ---- CODE view (on click): glyph grid + digital rain ----
+  float C = max(13.0, floor(uRes.y / 46.0));
+  vec2 cell = floor(gl_FragCoord.xy / C);
+  vec2 inCell = fract(gl_FragCoord.xy / C);
+  vec2 cuv = (cell + 0.5) * C / uRes;
+  float lum = texture2D(uScene, cuv).r;
+
+  float colN = h1(cell.x * 1.618 + 0.7);
+  float rows = uRes.y / C;
+  float rowTop = rows - 1.0 - cell.y;
+  float head = mod(colN * 211.0 + uClock * (4.0 + 9.0 * colN), rows + 40.0) - 20.0;
+  float dist = rowTop - head;
+  float tr = (dist <= 0.0) ? exp(dist * 0.35) : 0.0;
+  tr *= step(0.25, colN);
+  float colN2 = h1(cell.x * 2.717 + 5.3);
+  float head2 = mod(colN2 * 173.0 + uClock * (3.0 + 6.0 * colN2), rows + 60.0) - 30.0;
+  float dist2 = rowTop - head2;
+  float tr2 = (dist2 <= 0.0) ? exp(dist2 * 0.5) * 0.6 : 0.0;
+  tr2 *= step(0.6, colN2);
+  tr = max(tr, tr2);
+
+  float flick = floor(uClock * (1.5 + 7.0 * h2(cell * 0.731)));
+  float gi = floor(h2(cell + flick * 0.137) * 79.9);
+  vec2 gpos = vec2(mod(gi, 16.0), floor(gi / 16.0));
+  vec2 guv = (gpos + vec2(inCell.x, 1.0 - inCell.y)) / vec2(16.0, 5.0);
+  float glyph = texture2D(uGlyphs, guv).r;
+
+  float structure = clamp(lum * 2.0, 0.0, 1.5);
+  float b = max(structure, tr * (0.32 + structure * 0.85)) + 0.02;
+  vec3 gcol = mix(dark, mid, clamp(b, 0.0, 1.0));
+  gcol = mix(gcol, bright, smoothstep(0.85, 1.4, b));
+  gcol = mix(gcol, vec3(1.0), smoothstep(0.8, 1.0, tr) * 0.85);
+  vec3 codeCol = gcol * glyph + mid * lum * lum * 0.12;
+
+  // blend: clean by default, code while decoding (uFlash)
+  float fl = clamp(uFlash, 0.0, 1.0);
+  vec3 col = mix(clean, codeCol, fl);
+
+  vec2 q = uv - 0.5;
+  col *= 1.0 - dot(q, q) * 0.95;
+  col *= 0.95 + 0.05 * sin(gl_FragCoord.y * 1.4 + uClock * 1.5);
+  float gr = fract(sin(dot(gl_FragCoord.xy + mod(uClock, 10.0) * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
+  col += (gr - 0.5) * 0.016;
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(sh));
+      return null;
+    }
+    return sh;
+  }
+
+  function makeProgram(fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, VERT));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error(gl.getProgramInfoLog(p));
+      return null;
+    }
+    return p;
+  }
+
+  const progScene = makeProgram(SCENE_FS);
+  const progGlyph = makeProgram(GLYPH_FS);
+  if (!progScene || !progGlyph) {
+    document.getElementById('nogl').style.display = 'flex';
+    return;
+  }
+
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+
+  function bindQuad(prog) {
+    const aPos = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+  }
+
+  // glyph atlas: 16 x 5 cells of katakana / digits / symbols
+  function makeGlyphTexture() {
+    const chars = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789Z:=*+-<>¦｜.｡"ｦｧｨｩｪｫｬｭｮｯｰ$#&@%';
+    const cw = 32, ch = 32;
+    const cnv = document.createElement('canvas');
+    cnv.width = cw * 16;
+    cnv.height = ch * 5;
+    const c2 = cnv.getContext('2d');
+    c2.fillStyle = '#000';
+    c2.fillRect(0, 0, cnv.width, cnv.height);
+    c2.fillStyle = '#fff';
+    c2.font = '26px "MS Gothic", "Osaka-Mono", monospace';
+    c2.textAlign = 'center';
+    c2.textBaseline = 'middle';
+    for (let i = 0; i < 80; i++) {
+      const x = (i % 16) * cw + cw / 2;
+      const y = Math.floor(i / 16) * ch + ch / 2;
+      c2.fillText(chars[i] || '?', x, y);
+    }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, gl.LUMINANCE, gl.UNSIGNED_BYTE, cnv);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+  const glyphTex = makeGlyphTexture();
+
+  function makeFBO(w, h) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { fb, tex, w, h };
+  }
+
+  let sceneFBO;
+
+  function resize() {
+    canvas.width = innerWidth;
+    canvas.height = innerHeight;
+    const w = Math.max(2, Math.floor(innerWidth * renderScale));
+    const h = Math.max(2, Math.floor(innerHeight * renderScale));
+    sceneFBO = makeFBO(w, h);
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  const U = (p, n) => gl.getUniformLocation(p, n);
+  const uS = {
+    res: U(progScene, 'uRes'), z: U(progScene, 'uZ'),
+    clock: U(progScene, 'uClock'), look: U(progScene, 'uLook')
+  };
+  const uG = {
+    scene: U(progGlyph, 'uScene'), glyphs: U(progGlyph, 'uGlyphs'), res: U(progGlyph, 'uRes'),
+    clock: U(progGlyph, 'uClock'), flash: U(progGlyph, 'uFlash'), pal: U(progGlyph, 'uPal')
+  };
+
+  const PALETTES = ['MATRIX', 'AMBER', 'CRYO'];
+  let pal = 0;
+  const palBtn = document.getElementById('palBtn');
+  palBtn.addEventListener('click', () => {
+    pal = (pal + 1) % PALETTES.length;
+    palBtn.textContent = PALETTES[pal];
+  });
+
+  const SPEEDS = [1, 2, 0.5];
+  const SPEED_LABELS = ['SPEED ×1', 'SPEED ×2', 'SPEED ×0.5'];
+  let spd = 0;
+  const spdBtn = document.getElementById('spdBtn');
+  spdBtn.addEventListener('click', () => {
+    spd = (spd + 1) % SPEEDS.length;
+    spdBtn.textContent = SPEED_LABELS[spd];
+  });
+
+  // ---- audio: dark drone + decode sweep + key blips ----
+  let audio = null;
+  let soundOn = false;
+  const sndBtn = document.getElementById('sndBtn');
+
+  function makeAudio() {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const master = ac.createGain();
+    master.gain.value = 0;
+    master.connect(ac.destination);
+
+    const delay = ac.createDelay(2);
+    delay.delayTime.value = 0.42;
+    const fb = ac.createGain();
+    fb.gain.value = 0.42;
+    delay.connect(fb);
+    fb.connect(delay);
+    const wet = ac.createGain();
+    wet.gain.value = 0.4;
+    delay.connect(wet);
+    wet.connect(master);
+
+    const lp = ac.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 220;
+    lp.Q.value = 0.7;
+    lp.connect(master);
+    lp.connect(delay);
+
+    [[41.2, 'sawtooth', 0.05], [41.45, 'sawtooth', 0.05], [82.4, 'triangle', 0.04], [123.5, 'sine', 0.012]].forEach((d) => {
+      const o = ac.createOscillator();
+      o.type = d[1];
+      o.frequency.value = d[0];
+      const og = ac.createGain();
+      og.gain.value = d[2];
+      o.connect(og);
+      og.connect(lp);
+      o.start();
+    });
+    const lfo = ac.createOscillator();
+    lfo.frequency.value = 0.07;
+    const lg = ac.createGain();
+    lg.gain.value = 110;
+    lfo.connect(lg);
+    lg.connect(lp.frequency);
+    lfo.start();
+
+    function blip() {
+      const t = ac.currentTime;
+      const o = ac.createOscillator();
+      o.type = 'square';
+      const base = [523, 587, 659, 784, 880][(Math.random() * 5) | 0] * (Math.random() < 0.4 ? 2 : 1);
+      o.frequency.value = base;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.018 + Math.random() * 0.014, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+      o.connect(g);
+      g.connect(master);
+      g.connect(delay);
+      o.start(t);
+      o.stop(t + 0.15);
+    }
+
+    function sweep() {
+      const t = ac.currentTime;
+      const o = ac.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(180, t);
+      o.frequency.exponentialRampToValueAtTime(1400, t + 0.5);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+      o.connect(g);
+      g.connect(master);
+      g.connect(delay);
+      o.start(t);
+      o.stop(t + 1.5);
+    }
+
+    setInterval(() => {
+      if (!soundOn) return;
+      if (Math.random() < 0.55) blip();
+    }, 240);
+
+    return { ac, master, sweep };
+  }
+
+  sndBtn.addEventListener('click', () => {
+    if (!audio) audio = makeAudio();
+    soundOn = !soundOn;
+    audio.ac.resume();
+    const t = audio.ac.currentTime;
+    audio.master.gain.cancelScheduledValues(t);
+    audio.master.gain.setValueAtTime(audio.master.gain.value, t);
+    audio.master.gain.linearRampToValueAtTime(soundOn ? 0.8 : 0, t + 1.2);
+    sndBtn.textContent = soundOn ? 'SOUND ON' : 'SOUND OFF';
+    sndBtn.classList.toggle('on', soundOn);
+  });
+
+  let lookX = 0, lookY = 0, lookTX = 0, lookTY = 0;
+  let flash = 0;
+
+  function setLookTarget(cx, cy) {
+    lookTX = -(cx / innerWidth - 0.5) * 1.5;
+    lookTY = -(cy / innerHeight - 0.5) * 1.1;
+  }
+  canvas.addEventListener('pointermove', (e) => setLookTarget(e.clientX, e.clientY));
+  canvas.addEventListener('pointerdown', (e) => {
+    setLookTarget(e.clientX, e.clientY);
+    flash = 1;
+    if (soundOn && audio) audio.sweep();
+  });
+
+  let simZ = 0;
+  let clock = 0;
+  let lastTs = performance.now();
+
+  function frame(dtMs) {
+    const dt = dtMs / 1000;
+    clock += dt;
+    simZ += dt * 5.5 * SPEEDS[spd];
+    flash *= Math.pow(0.5, dt * 0.7);
+    if (flash < 0.004) flash = 0;
+    lookX += (lookTX - lookX) * 0.05;
+    lookY += (lookTY - lookY) * 0.05;
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFBO.fb);
+    gl.viewport(0, 0, sceneFBO.w, sceneFBO.h);
+    gl.useProgram(progScene);
+    bindQuad(progScene);
+    gl.uniform2f(uS.res, sceneFBO.w, sceneFBO.h);
+    gl.uniform1f(uS.z, simZ);
+    gl.uniform1f(uS.clock, clock);
+    gl.uniform2f(uS.look, lookX, lookY);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(progGlyph);
+    bindQuad(progGlyph);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sceneFBO.tex);
+    gl.uniform1i(uG.scene, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, glyphTex);
+    gl.uniform1i(uG.glyphs, 1);
+    gl.uniform2f(uG.res, canvas.width, canvas.height);
+    gl.uniform1f(uG.clock, clock);
+    gl.uniform1f(uG.flash, flash);
+    gl.uniform1f(uG.pal, pal);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  let fpsAcc = 0, fpsN = 0, fpsT = performance.now();
+  function loop() {
+    const now = performance.now();
+    const dt = Math.min(now - lastTs, 100);
+    lastTs = now;
+    frame(dt);
+    fpsAcc += dt;
+    fpsN++;
+    if (now - fpsT > 1500 && fpsN > 5) {
+      const fps = 1000 / (fpsAcc / fpsN);
+      if (fps < 28 && renderScale > 0.18) {
+        renderScale = Math.max(0.18, renderScale * 0.82);
+        resize();
+      } else if (fps > 52 && renderScale < 0.5) {
+        renderScale = Math.min(0.5, renderScale * 1.08);
+        resize();
+      }
+      fpsAcc = 0; fpsN = 0; fpsT = now;
+    }
+    requestAnimationFrame(loop);
+  }
+
+  window.__tick = (n) => {
+    for (let i = 0; i < n; i++) frame(16.7);
+    gl.finish();
+  };
+  window.__setZ = (z) => { simZ = z; };
+  window.__setLook = (x, y) => { lookTX = x; lookTY = y; lookX = x; lookY = y; };
+  window.__flash = (v) => { flash = v; };
+
+  setTimeout(() => { document.getElementById('fade').style.opacity = '0'; }, 350);
+  setTimeout(() => { const f = document.getElementById('fade'); if (f) f.remove(); }, 4300);
+
+  loop();
+})();
+</script>
+</body>
+</html>
